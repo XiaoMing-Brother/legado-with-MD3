@@ -4,7 +4,6 @@ import io.legado.app.feature.settings.search.SearchableSetting
 import io.legado.app.feature.settings.search.SearchableSettingsList
 import android.annotation.SuppressLint
 import android.content.Context
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
@@ -48,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -98,9 +98,11 @@ fun ThemeConfigScreen(
     onBackClick: () -> Unit,
     onNavigateToCustomTheme: () -> Unit,
     onNavigateToThemeManage: () -> Unit,
+    useNavigationRail: Boolean = false,
 ) {
     val appShell = state.appShell
     val theme = state.theme
+    val composeEngine = ThemeResolver.resolveComposeEngine(appShell.composeEngine)
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -129,18 +131,19 @@ fun ThemeConfigScreen(
                 bottom = 120.dp
             )
         ) {
-            item {
-                val composeEngine = ThemeResolver.resolveComposeEngine(appShell.composeEngine)
-                val isMiuixEngine = remember(composeEngine) {
-                    composeEngine == ComposeEngine.Miuix
-                }
-                val isCouiEngine = remember(composeEngine) {
-                    composeEngine == ComposeEngine.Coui
-                }
+            item("theme-palette") {
+                val isMiuixEngine = composeEngine == ComposeEngine.Miuix
+                val isCouiEngine = composeEngine == ComposeEngine.Coui
                 // Miuix / COUI / Oxygen 未启用自定义主题色时配色由引擎内置方案决定，
                 // 不显示项目自绘色板预览卡，也不提供主题配色列表。
                 val useBuiltInPaletteEngine = isMiuixEngine || isCouiEngine || composeEngine == ComposeEngine.Oxygen
                 val isDarkTheme = LegadoTheme.isDark
+
+                val themeItems = stringArrayResource(R.array.themes_item)
+                val themeValues = stringArrayResource(R.array.themes_value)
+                val themes = remember(themeItems, themeValues) {
+                    themeItems.zip(themeValues).toList()
+                }
 
                 if (!useBuiltInPaletteEngine) {
                     Column(
@@ -156,16 +159,40 @@ fun ThemeConfigScreen(
                             customLightSeedColor = theme.customPrimary,
                             customNightSeedColor = theme.customNightPrimary
                         )
+
+                        if (composeEngine == ComposeEngine.Material) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            SearchableSetting("theme.theme_mode") {
+                                ThemeModeSelector(
+                                    selectedMode = appShell.themeMode,
+                                    onModeSelected = { mode ->
+                                        onIntent(ThemeConfigIntent.SetThemeMode(mode))
+                                    }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(16.dp))
+
+                            SearchableSetting("theme.theme") {
+                                ThemeColorSelector(
+                                    context = context,
+                                    themes = themes,
+                                    selectedTheme = theme.appTheme,
+                                    isDark = isDarkTheme,
+                                    isAmoled = theme.isPureBlack,
+                                    paletteStyle = theme.paletteStyle,
+                                    customLightSeedColor = theme.customPrimary,
+                                    customNightSeedColor = theme.customNightPrimary,
+                                    onThemeSelected = {
+                                        onIntent(ThemeConfigIntent.SelectTheme(it))
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
-
-                val themeItems = stringArrayResource(R.array.themes_item)
-                val themeValues = stringArrayResource(R.array.themes_value)
-                val themes = remember(themeItems, themeValues) {
-                    themeItems.zip(themeValues).toList()
-                }
 
                 AnimatedVisibility(visible = theme.showRefactorTip) {
                     InfoCard(
@@ -176,118 +203,7 @@ fun ThemeConfigScreen(
                     )
                 }
 
-
-                SplicedColumnGroup(title = stringResource(R.string.theme)) {
-                    // 非 M3 主题风格（Miuix/Mochi/Coui）统一使用下拉组件，与 Miuix 开启时一致。
-                    val useDropdownItems = composeEngine != ComposeEngine.Material
-
-                    if (useDropdownItems) {
-                        SearchableSetting("theme.theme_mode") {
-                            DropdownListSettingItem(
-                                title = stringResource(R.string.theme_mode),
-                                selectedValue = appShell.themeMode,
-                                displayEntries = stringArrayResource(R.array.theme_mode),
-                                entryValues = stringArrayResource(R.array.theme_mode_v),
-                                onValueChange = { mode ->
-                                    onIntent(
-                                        ThemeConfigIntent.SetThemeMode(mode)
-                                    )
-                                }
-                            )
-                        }
-
-                        // Miuix / COUI / Oxygen 都提供「自定义主题色」：关闭时配色由引擎内置方案决定。
-                        if (useBuiltInPaletteEngine) {
-                            SearchableSetting("theme.miuix_monet") {
-                                SwitchSettingItem(
-                                    title = stringResource(R.string.miuix_monet),
-                                    description = stringResource(R.string.miuix_monet_summary),
-                                    checked = theme.useMiuixMonet,
-                                    onCheckedChange = {
-                                        onIntent(ThemeConfigIntent.SetMiuixMonet(it))
-                                    }
-                                )
-                            }
-                        }
-
-                        // 未启用自定义主题色时内置配色引擎不提供主题选择；开启后走统一 14 项。
-                        // 首项（appTheme == "0"）恒为「动态取色」：COUI 开启自定义主题色后
-                        // 也真正走系统动态取色，不再替换成引擎内置预设的别名。
-                        if (!useBuiltInPaletteEngine || theme.useMiuixMonet) {
-                            val visibleThemes = themes.filter { (_, value) ->
-                                value != "4" || state.showEInkTheme
-                            }
-                            SearchableSetting("theme.theme") {
-                                DropdownListSettingItem(
-                                    title = stringResource(R.string.theme),
-                                    selectedValue = theme.appTheme,
-                                    displayEntries = visibleThemes.map { it.first }.toTypedArray(),
-                                    entryValues = visibleThemes.map { it.second }.toTypedArray(),
-                                    onValueChange = { value ->
-                                        onIntent(ThemeConfigIntent.SelectTheme(value))
-                                    }
-                                )
-                            }
-                        }
-                    } else {
-                        SearchableSetting("theme.theme_mode") {
-                            ThemeModeSelector(
-                                selectedMode = appShell.themeMode,
-                                onModeSelected = { mode ->
-                                    onIntent(ThemeConfigIntent.SetThemeMode(mode))
-                                }
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        val visibleThemes = themes.filter { (_, value) ->
-                            value != "4" || state.showEInkTheme
-                        }
-                        SearchableSetting("theme.theme") {
-                            ThemeColorSelector(
-                                context = context,
-                                themes = visibleThemes,
-                                selectedTheme = theme.appTheme,
-                                isDark = isDarkTheme,
-                                isAmoled = theme.isPureBlack,
-                                paletteStyle = theme.paletteStyle,
-                                customLightSeedColor = theme.customPrimary,
-                                customNightSeedColor = theme.customNightPrimary,
-                                onThemeSelected = {
-                                    onIntent(ThemeConfigIntent.SelectTheme(it))
-                                }
-                            )
-                        }
-                    }
-                }
-
                 SplicedColumnGroup {
-                    if (!isMiuixEngine) {
-                        SearchableSetting("theme.pure_black") {
-                            SwitchSettingItem(
-                                title = stringResource(R.string.pure_black),
-                                checked = theme.isPureBlack,
-                                onCheckedChange = { value ->
-                                    updateTheme { it.copy(isPureBlack = value) }
-                                }
-                            )
-                        }
-                    }
-                    SearchableSetting("theme.font_setting") {
-                        ClickableSettingItem(
-                            title = stringResource(R.string.font_setting),
-                            onClick = { onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.Font)) }
-                        )
-                    }
-                    if (theme.appTheme == "12" && (!useBuiltInPaletteEngine || theme.useMiuixMonet)) {
-                        SearchableSetting("theme.custom_theme_colors") {
-                            ClickableSettingItem(
-                                title = stringResource(R.string.custom_theme_colors),
-                                onClick = onNavigateToCustomTheme
-                            )
-                        }
-                    }
                     SearchableSetting("theme.compose_engine") {
                         val couiSupported = ThemeResolver.isCouiSupported()
                         val coui = ThemeResolver.COMPOSE_ENGINE_COUI
@@ -331,6 +247,78 @@ fun ThemeConfigScreen(
                             )
                         }
                     }
+                    if (composeEngine != ComposeEngine.Material) {
+                        SearchableSetting("theme.theme_mode") {
+                            DropdownListSettingItem(
+                                title = stringResource(R.string.theme_mode),
+                                selectedValue = appShell.themeMode,
+                                displayEntries = stringArrayResource(R.array.theme_mode),
+                                entryValues = stringArrayResource(R.array.theme_mode_v),
+                                onValueChange = { mode ->
+                                    onIntent(
+                                        ThemeConfigIntent.SetThemeMode(mode)
+                                    )
+                                }
+                            )
+                        }
+
+                        // Miuix / COUI / Oxygen 都提供「自定义主题色」：关闭时配色由引擎内置方案决定。
+                        if (useBuiltInPaletteEngine) {
+                            SearchableSetting("theme.miuix_monet") {
+                                SwitchSettingItem(
+                                    title = stringResource(R.string.miuix_monet),
+                                    description = stringResource(R.string.miuix_monet_summary),
+                                    checked = theme.useMiuixMonet,
+                                    onCheckedChange = {
+                                        onIntent(ThemeConfigIntent.SetMiuixMonet(it))
+                                    }
+                                )
+                            }
+                        }
+
+                        // 未启用自定义主题色时内置配色引擎不提供主题选择；开启后走统一 14 项。
+                        // 首项（appTheme == "0"）恒为「动态取色」：COUI 开启自定义主题色后
+                        // 也真正走系统动态取色，不再替换成引擎内置预设的别名。
+                        if (!useBuiltInPaletteEngine || theme.useMiuixMonet) {
+                            SearchableSetting("theme.theme") {
+                                DropdownListSettingItem(
+                                    title = stringResource(R.string.theme),
+                                    selectedValue = theme.appTheme,
+                                    displayEntries = themes.map { it.first }.toTypedArray(),
+                                    entryValues = themes.map { it.second }.toTypedArray(),
+                                    onValueChange = { value ->
+                                        onIntent(ThemeConfigIntent.SelectTheme(value))
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    if (theme.appTheme == "12" && (!useBuiltInPaletteEngine || theme.useMiuixMonet)) {
+                        SearchableSetting("theme.custom_theme_colors") {
+                            ClickableSettingItem(
+                                title = stringResource(R.string.custom_theme_colors),
+                                onClick = onNavigateToCustomTheme
+                            )
+                        }
+                    }
+                    if (!isMiuixEngine) {
+                        SearchableSetting("theme.pure_black") {
+                            SwitchSettingItem(
+                                title = stringResource(R.string.pure_black),
+                                checked = theme.isPureBlack,
+                                onCheckedChange = { value ->
+                                    updateTheme { it.copy(isPureBlack = value) }
+                                }
+                            )
+                        }
+                    }
+                    SearchableSetting("theme.theme_pack") {
+                        ClickableSettingItem(
+                            title = stringResource(R.string.theme_pack),
+                            description = stringResource(R.string.theme_pack_s),
+                            onClick = onNavigateToThemeManage
+                        )
+                    }
                     SearchableSetting("theme.change_icon") {
                         ClickableSettingItem(
                             title = stringResource(R.string.change_icon),
@@ -340,49 +328,15 @@ fun ThemeConfigScreen(
                             }
                         )
                     }
-                    SearchableSetting("theme.navigation_animation") {
-                        val styles = NavigationAnimationStyle.entries
-                        DropdownListSettingItem(
-                            title = stringResource(R.string.navigation_animation),
-                            selectedValue = appShell.navigationAnimationStyle.storedValue,
-                            displayEntries = styles.map { style ->
-                                when (style) {
-                                    NavigationAnimationStyle.Default -> stringResource(R.string.text_default)
-                                    NavigationAnimationStyle.Miuix -> "Miuix"
-                                    NavigationAnimationStyle.Scale -> stringResource(R.string.navigation_animation_scale)
-                                }
-                            }.toTypedArray(),
-                            entryValues = styles.map { it.storedValue }.toTypedArray(),
-                            onValueChange = {
-                                onIntent(ThemeConfigIntent.SetNavigationAnimationStyle(
-                                    NavigationAnimationStyle.fromStoredValue(it)
-                                ))
-                            }
-                        )
-                    }
-                    TextAnimationSettings(appShell.textAnimationLevel) { level ->
-                        onIntent(ThemeConfigIntent.SetTextAnimationLevel(level))
-                    }
-                    SearchableSetting("theme.predictive_back") {
-                        SwitchSettingItem(
-                            title = stringResource(R.string.predictive_back),
-                            description = stringResource(R.string.predictive_back_summary),
-                            checked = appShell.predictiveBackEnabled,
-                            onCheckedChange = {
-                                onIntent(
-                                    ThemeConfigIntent.SetPredictiveBackEnabled(it)
-                                )
-                            }
-                        )
-                    }
-                    SearchableSetting("theme.reader_shared_element") {
-                        SwitchSettingItem(
-                            title = stringResource(R.string.reader_shared_element),
-                            description = stringResource(R.string.reader_shared_element_summary),
-                            checked = appShell.readerSharedElementEnabled,
-                            onCheckedChange = {
-                                onIntent(ThemeConfigIntent.SetReaderSharedElementEnabled(it))
-                            }
+                }
+            }
+
+            item("theme-fonts-background") {
+                SplicedColumnGroup(title = stringResource(R.string.theme_fonts_and_background)) {
+                    SearchableSetting("theme.font_setting") {
+                        ClickableSettingItem(
+                            title = stringResource(R.string.font_setting),
+                            onClick = { onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.Font)) }
                         )
                     }
                     SearchableSetting("theme.font_scale") {
@@ -402,17 +356,10 @@ fun ThemeConfigScreen(
                             }
                         )
                     }
-                    SearchableSetting("theme.theme_pack") {
-                        ClickableSettingItem(
-                            title = stringResource(R.string.theme_pack),
-                            description = stringResource(R.string.theme_pack_s),
-                            onClick = onNavigateToThemeManage
-                        )
-                    }
                     SearchableSetting("theme.background_image") {
                         ClickableSettingItem(
                             title = stringResource(R.string.background_image),
-                            description = "日间/夜间背景图与背景虚化",
+                            description = stringResource(R.string.theme_app_background_summary),
                             onClick = {
                                 onIntent(
                                     ThemeConfigIntent.ShowSheet(
@@ -425,8 +372,20 @@ fun ThemeConfigScreen(
                         )
                     }
                 }
+            }
 
-                SplicedColumnGroup(title = stringResource(R.string.main_activity)) {
+            item("theme-top-bar") {
+                if (composeEngine != ComposeEngine.Miuix ||
+                    (ThemeResolver.isBlurSupported() && !theme.useHyperOs4Components)
+                ) {
+                    SplicedColumnGroup(title = stringResource(R.string.theme_top_bar_group)) {
+                        TopBarSettingsSection(theme = theme, onIntent = onIntent)
+                    }
+                }
+            }
+
+            item("theme-home-navigation") {
+                SplicedColumnGroup(title = stringResource(R.string.main_navigation_settings)) {
                     MainNavigationSettingsSection(
                         settings = appShell,
                         onSetDefault = { onIntent(ThemeConfigIntent.SetDefaultHomePage(it)) },
@@ -436,11 +395,24 @@ fun ThemeConfigScreen(
                         onOpenNavIcons = {
                             onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.NavIcons))
                         },
-                        onSetVisible = { route, visible ->
-                            onIntent(ThemeConfigIntent.SetMainDestinationVisible(route, visible))
+                        onOpenNavigationOrder = {
+                            onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.NavigationOrder))
                         },
-                        onSetOrder = { onIntent(ThemeConfigIntent.SetMainNavigationOrder(it)) },
+                        navigationLayout = { appearance ->
+                            BottomBarSettingsSection(
+                                appShell = appShell,
+                                theme = theme,
+                                useNavigationRail = useNavigationRail,
+                                onIntent = onIntent,
+                                navigationAppearance = appearance,
+                            )
+                        },
                     )
+                }
+            }
+
+            item("theme-layout-motion") {
+                SplicedColumnGroup(title = stringResource(R.string.theme_layout_and_motion)) {
                     SearchableSetting("theme.show_status") {
                         SwitchSettingItem(
                             title = stringResource(R.string.show_status),
@@ -448,18 +420,6 @@ fun ThemeConfigScreen(
                             onCheckedChange = {
                                 onIntent(
                                     ThemeConfigIntent.SetShowStatusBar(it)
-                                )
-                            }
-                        )
-                    }
-                    //TODO:这个可以不要了，在删掉原来的设置页以后删
-                    SearchableSetting("theme.show_swipe_animation") {
-                        SwitchSettingItem(
-                            title = stringResource(R.string.show_swipe_animation),
-                            checked = appShell.swipeAnimation,
-                            onCheckedChange = {
-                                onIntent(
-                                    ThemeConfigIntent.SetSwipeAnimation(it)
                                 )
                             }
                         )
@@ -486,193 +446,56 @@ fun ThemeConfigScreen(
                             onValueChange = { onIntent(ThemeConfigIntent.SetMultiPaneMode(it)) },
                         )
                     }
-                }
-
-                SplicedColumnGroup(title = stringResource(R.string.top_bottom_bar_settings)) {
-                    TopBottomBarSettingsSection(
-                        appShell = appShell,
-                        theme = theme,
-                        onIntent = onIntent,
-                    )
-                }
-
-                SplicedColumnGroup(title = stringResource(R.string.book_info_page)) {
-                    SearchableSetting("theme.book_info_follow_cover_color") {
-                        SwitchSettingItem(
-                            title = stringResource(R.string.book_info_follow_cover_color),
-                            description = stringResource(R.string.book_info_follow_cover_color_summary),
-                            checked = theme.bookInfoFollowCoverColor,
-                            onCheckedChange = { value ->
-                                updateTheme { it.copy(bookInfoFollowCoverColor = value) }
-                            }
-                        )
-                    }
-                    SearchableSetting("theme.book_info_network_cover_background") {
+                    SearchableSetting("theme.navigation_animation") {
+                        val styles = NavigationAnimationStyle.entries
                         DropdownListSettingItem(
-                            title = stringResource(R.string.book_info_network_cover_background),
-                            selectedValue = theme.bookInfoNetworkCoverBackground,
-                            displayEntries = stringArrayResource(R.array.book_info_background_blur_entries),
-                            entryValues = stringArrayResource(R.array.book_info_background_blur_values),
-                            onValueChange = { value ->
-                                updateTheme { it.copy(bookInfoNetworkCoverBackground = value) }
-                            }
-                        )
-                    }
-                    SearchableSetting("theme.book_info_default_cover_background") {
-                        DropdownListSettingItem(
-                            title = stringResource(R.string.book_info_default_cover_background),
-                            selectedValue = theme.bookInfoDefaultCoverBackground,
-                            displayEntries = stringArrayResource(R.array.book_info_background_blur_entries),
-                            entryValues = stringArrayResource(R.array.book_info_background_blur_values),
-                            onValueChange = { value ->
-                                updateTheme { it.copy(bookInfoDefaultCoverBackground = value) }
-                            }
-                        )
-                    }
-                    SearchableSetting("theme.book_info_author_search_fallback") {
-                        SwitchSettingItem(
-                            title = stringResource(R.string.book_info_author_search_fallback),
-                            description = stringResource(R.string.book_info_author_search_fallback_summary),
-                            checked = theme.bookInfoAuthorSearchFallback,
-                            onCheckedChange = { value ->
-                                updateTheme { it.copy(bookInfoAuthorSearchFallback = value) }
-                            }
-                        )
-                    }
-                }
-
-                SplicedColumnGroup(title = stringResource(R.string.eye_protection)) {
-                    SearchableSetting("theme.eye_protection_enabled") {
-                        SwitchSettingItem(
-                            title = stringResource(R.string.eye_protection_enabled),
-                            description = stringResource(R.string.eye_protection_enabled_summary),
-                            checked = theme.eyeProtectionEnabled,
-                            onCheckedChange = { value ->
-                                updateTheme { it.copy(eyeProtectionEnabled = value) }
-                            }
-                        )
-                    }
-
-                    SearchableSetting("theme.eye_protection_auto_night") {
-                        SwitchSettingItem(
-                            title = stringResource(R.string.eye_protection_auto_night),
-                            description = stringResource(R.string.eye_protection_auto_night_summary),
-                            checked = theme.eyeProtectionAutoNight,
-                            onCheckedChange = { value ->
-                                updateTheme { it.copy(eyeProtectionAutoNight = value) }
-                            }
-                        )
-                    }
-
-                    AnimatedVisibility(visible = theme.isEyeProtectionConfigured) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            SearchableSetting("theme.color_temperature") {
-                                SliderSettingItem(
-                                    title = stringResource(R.string.color_temperature),
-                                    description = stringResource(
-                                        R.string.color_temperature_summary,
-                                        theme.colorTemperature
-                                    ),
-                                    value = theme.colorTemperature.toFloat(),
-                                    defaultValue = 50f,
-                                    valueRange = 0f..100f,
-                                    onValueChange = { value ->
-                                        updateTheme { it.copy(colorTemperature = value.toInt()) }
-                                    }
-                                )
-                            }
-
-                            SearchableSetting("theme.eye_protection_schedule") {
-                                SwitchSettingItem(
-                                    title = stringResource(R.string.eye_protection_schedule),
-                                    description = stringResource(R.string.eye_protection_schedule_summary),
-                                    checked = theme.eyeProtectionSchedule,
-                                    onCheckedChange = { value ->
-                                        updateTheme { it.copy(eyeProtectionSchedule = value) }
-                                    }
-                                )
-                            }
-
-                            AnimatedVisibility(visible = theme.eyeProtectionSchedule) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    SearchableSetting("theme.eye_protection_start_time") {
-                                        ClickableSettingItem(
-                                            title = stringResource(R.string.eye_protection_start_time),
-                                            option = theme.eyeProtectionStartTime,
-                                            onClick = {
-                                                onIntent(
-                                                    ThemeConfigIntent.RequestTimePicker(
-                                                        ThemeTimeField.EyeProtectionStart,
-                                                        theme.eyeProtectionStartTime,
-                                                    )
-                                                )
-                                            }
-                                        )
-                                    }
-                                    SearchableSetting("theme.eye_protection_end_time") {
-                                        ClickableSettingItem(
-                                            title = stringResource(R.string.eye_protection_end_time),
-                                            option = theme.eyeProtectionEndTime,
-                                            onClick = {
-                                                onIntent(
-                                                    ThemeConfigIntent.RequestTimePicker(
-                                                        ThemeTimeField.EyeProtectionEnd,
-                                                        theme.eyeProtectionEndTime,
-                                                    )
-                                                )
-                                            }
-                                        )
-                                    }
+                            title = stringResource(R.string.navigation_animation),
+                            selectedValue = appShell.navigationAnimationStyle.storedValue,
+                            displayEntries = styles.map { style ->
+                                when (style) {
+                                    NavigationAnimationStyle.Default -> stringResource(R.string.text_default)
+                                    NavigationAnimationStyle.Miuix -> "Miuix"
+                                    NavigationAnimationStyle.Scale -> stringResource(R.string.navigation_animation_scale)
                                 }
+                            }.toTypedArray(),
+                            entryValues = styles.map { it.storedValue }.toTypedArray(),
+                            onValueChange = {
+                                onIntent(ThemeConfigIntent.SetNavigationAnimationStyle(
+                                    NavigationAnimationStyle.fromStoredValue(it)
+                                ))
                             }
-                        }
+                        )
                     }
-                }
-
-                // COUI / Miuix 的模糊是外观本身，不能关闭；只有 Material / Mochi 保留开关。
-                if (composeEngine == ComposeEngine.Material || composeEngine == ComposeEngine.Mochi) {
-                    SplicedColumnGroup(title = stringResource(R.string.blur_effects)) {
-                        val isMochi = composeEngine == ComposeEngine.Mochi
-                        val blurSupported = if (isMochi) {
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                        } else {
-                            true
-                        }
-                        val blurEnabled = if (isMochi) theme.mochiScrollEdgeBlurEnabled else theme.enableBlur
-                        SearchableSetting("theme.is_blur_enable") {
-                            SwitchSettingItem(
-                                title = stringResource(R.string.is_blur_enable),
-                                checked = blurSupported && blurEnabled,
-                                enabled = blurSupported,
-                                onCheckedChange = { enabled ->
-                                    if (isMochi) updateTheme { it.copy(mochiScrollEdgeBlurEnabled = enabled) }
-                                    else onIntent(ThemeConfigIntent.SetBlurEnabled(enabled))
-                                }
-                            )
-                        }
-                        AnimatedVisibility(visible = !isMochi && blurSupported && theme.enableBlur) {
-                            SearchableSetting("theme.is_blur_progressive_enable") {
-                                SwitchSettingItem(
-                                    title = stringResource(R.string.is_blur_progressive_enable),
-                                    checked = theme.enableProgressiveBlur,
-                                    onCheckedChange = { value ->
-                                        updateTheme { it.copy(enableProgressiveBlur = value) }
-                                    }
+                    SearchableSetting("theme.predictive_back") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.predictive_back),
+                            description = stringResource(R.string.predictive_back_summary),
+                            checked = appShell.predictiveBackEnabled,
+                            onCheckedChange = {
+                                onIntent(
+                                    ThemeConfigIntent.SetPredictiveBackEnabled(it)
                                 )
                             }
-                        }
+                        )
+                    }
+                    SearchableSetting("theme.reader_shared_element") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.reader_shared_element),
+                            description = stringResource(R.string.reader_shared_element_summary),
+                            checked = appShell.readerSharedElementEnabled,
+                            onCheckedChange = {
+                                onIntent(ThemeConfigIntent.SetReaderSharedElementEnabled(it))
+                            }
+                        )
+                    }
+                    TextAnimationSettings(appShell.textAnimationLevel) { level ->
+                        onIntent(ThemeConfigIntent.SetTextAnimationLevel(level))
                     }
                 }
-
             }
 
-            // Container settings
-            item {
-                SplicedColumnGroup(title = stringResource(R.string.theme_manage_section_container)) {
+            item("theme-cards-lists") {
+                SplicedColumnGroup(title = stringResource(R.string.theme_cards_and_lists)) {
                     SearchableSetting("theme.settings_search_container_background") {
                         SwitchSettingItem(
                             title = stringResource(R.string.settings_search_container_background),
@@ -907,7 +730,150 @@ fun ThemeConfigScreen(
                 }
             }
 
-            item {
+            item("theme-eye-protection") {
+                SplicedColumnGroup(title = stringResource(R.string.eye_protection)) {
+                    SearchableSetting("theme.eye_protection_enabled") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.eye_protection_enabled),
+                            description = stringResource(R.string.eye_protection_enabled_summary),
+                            checked = theme.eyeProtectionEnabled,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(eyeProtectionEnabled = value) }
+                            }
+                        )
+                    }
+
+                    SearchableSetting("theme.eye_protection_auto_night") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.eye_protection_auto_night),
+                            description = stringResource(R.string.eye_protection_auto_night_summary),
+                            checked = theme.eyeProtectionAutoNight,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(eyeProtectionAutoNight = value) }
+                            }
+                        )
+                    }
+
+                    AnimatedVisibility(visible = theme.isEyeProtectionConfigured) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            SearchableSetting("theme.color_temperature") {
+                                SliderSettingItem(
+                                    title = stringResource(R.string.color_temperature),
+                                    description = stringResource(
+                                        R.string.color_temperature_summary,
+                                        theme.colorTemperature
+                                    ),
+                                    value = theme.colorTemperature.toFloat(),
+                                    defaultValue = 50f,
+                                    valueRange = 0f..100f,
+                                    onValueChange = { value ->
+                                        updateTheme { it.copy(colorTemperature = value.toInt()) }
+                                    }
+                                )
+                            }
+
+                            SearchableSetting("theme.eye_protection_schedule") {
+                                SwitchSettingItem(
+                                    title = stringResource(R.string.eye_protection_schedule),
+                                    description = stringResource(R.string.eye_protection_schedule_summary),
+                                    checked = theme.eyeProtectionSchedule,
+                                    onCheckedChange = { value ->
+                                        updateTheme { it.copy(eyeProtectionSchedule = value) }
+                                    }
+                                )
+                            }
+
+                            AnimatedVisibility(visible = theme.eyeProtectionSchedule) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    SearchableSetting("theme.eye_protection_start_time") {
+                                        ClickableSettingItem(
+                                            title = stringResource(R.string.eye_protection_start_time),
+                                            option = theme.eyeProtectionStartTime,
+                                            onClick = {
+                                                onIntent(
+                                                    ThemeConfigIntent.RequestTimePicker(
+                                                        ThemeTimeField.EyeProtectionStart,
+                                                        theme.eyeProtectionStartTime,
+                                                    )
+                                                )
+                                            }
+                                        )
+                                    }
+                                    SearchableSetting("theme.eye_protection_end_time") {
+                                        ClickableSettingItem(
+                                            title = stringResource(R.string.eye_protection_end_time),
+                                            option = theme.eyeProtectionEndTime,
+                                            onClick = {
+                                                onIntent(
+                                                    ThemeConfigIntent.RequestTimePicker(
+                                                        ThemeTimeField.EyeProtectionEnd,
+                                                        theme.eyeProtectionEndTime,
+                                                    )
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item("theme-book-details") {
+                SplicedColumnGroup(title = stringResource(R.string.book_info_page)) {
+                    SearchableSetting("theme.book_info_follow_cover_color") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.book_info_follow_cover_color),
+                            description = stringResource(R.string.book_info_follow_cover_color_summary),
+                            checked = theme.bookInfoFollowCoverColor,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(bookInfoFollowCoverColor = value) }
+                            }
+                        )
+                    }
+                    SearchableSetting("theme.book_info_network_cover_background") {
+                        DropdownListSettingItem(
+                            title = stringResource(R.string.book_info_network_cover_background),
+                            selectedValue = theme.bookInfoNetworkCoverBackground,
+                            displayEntries = stringArrayResource(R.array.book_info_background_blur_entries),
+                            entryValues = stringArrayResource(R.array.book_info_background_blur_values),
+                            onValueChange = { value ->
+                                updateTheme { it.copy(bookInfoNetworkCoverBackground = value) }
+                            }
+                        )
+                    }
+                    SearchableSetting("theme.book_info_default_cover_background") {
+                        DropdownListSettingItem(
+                            title = stringResource(R.string.book_info_default_cover_background),
+                            selectedValue = theme.bookInfoDefaultCoverBackground,
+                            displayEntries = stringArrayResource(R.array.book_info_background_blur_entries),
+                            entryValues = stringArrayResource(R.array.book_info_background_blur_values),
+                            onValueChange = { value ->
+                                updateTheme { it.copy(bookInfoDefaultCoverBackground = value) }
+                            }
+                        )
+                    }
+                }
+                SplicedColumnGroup(title = stringResource(R.string.theme_book_relationships)) {
+                    SearchableSetting("theme.book_info_author_search_fallback") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.book_info_author_search_fallback),
+                            description = stringResource(R.string.book_info_author_search_fallback_summary),
+                            checked = theme.bookInfoAuthorSearchFallback,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(bookInfoAuthorSearchFallback = value) }
+                            }
+                        )
+                    }
+                }
+            }
+
+            item("theme-reset-defaults") {
                 SplicedColumnGroup {
                     SearchableSetting("theme.theme_config_reset_defaults") {
                         ClickableSettingItem(
@@ -922,7 +888,6 @@ fun ThemeConfigScreen(
                     }
                 }
             }
-
         }
     }
 
@@ -1058,6 +1023,16 @@ fun ThemeConfigScreen(
         onRemoveDark = { removeImage(true) },
     )
 
+    MainNavigationOrderSheet(
+        show = state.activeSheet == ThemeConfigSheet.NavigationOrder,
+        settings = appShell,
+        onDismissRequest = { onIntent(ThemeConfigIntent.DismissSheet) },
+        onSetVisible = { route, visible ->
+            onIntent(ThemeConfigIntent.SetMainDestinationVisible(route, visible))
+        },
+        onSetOrder = { onIntent(ThemeConfigIntent.SetMainNavigationOrder(it)) },
+    )
+
     NavIconManageSheet(
         show = state.activeSheet == ThemeConfigSheet.NavIcons,
         settings = appShell,
@@ -1187,7 +1162,8 @@ private fun BaseCardBorderColorSettingItem(
 @Composable
 fun ThemeModeSelector(
     selectedMode: String,
-    onModeSelected: (String) -> Unit
+    onModeSelected: (String) -> Unit,
+    enabled: Boolean = true,
 ) {
     val modes = listOf(
         Triple("0", stringResource(R.string.flow_sys), Icons.Filled.BrightnessMedium),
@@ -1199,7 +1175,9 @@ fun ThemeModeSelector(
         .coerceAtLeast(0)
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
     ) {
         val modifiers = listOf(Modifier.weight(1.2f), Modifier.weight(1f), Modifier.weight(1f))
@@ -1208,6 +1186,7 @@ fun ThemeModeSelector(
             ToggleButton(
                 checked = selectedIndex == index,
                 onCheckedChange = { onModeSelected(value) },
+                enabled = enabled,
                 modifier = modifiers[index].semantics { role = Role.RadioButton },
                 shapes = when (index) {
                     0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
@@ -1233,11 +1212,14 @@ fun ThemeColorSelector(
     paletteStyle: String?,
     customLightSeedColor: Int,
     customNightSeedColor: Int,
-    onThemeSelected: (String) -> Unit
+    onThemeSelected: (String) -> Unit,
+    enabled: Boolean = true,
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
     ) {
         items(themes) { (label, value) ->
             ThemeColorButton(
@@ -1250,6 +1232,7 @@ fun ThemeColorSelector(
                 paletteStyle = paletteStyle,
                 customLightSeedColor = customLightSeedColor,
                 customNightSeedColor = customNightSeedColor,
+                enabled = enabled,
                 onClick = { onThemeSelected(value) }
             )
         }
@@ -1268,6 +1251,7 @@ fun ThemeColorButton(
     paletteStyle: String?,
     customLightSeedColor: Int,
     customNightSeedColor: Int,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     // 配色方案由种子色实时生成，开销不小，缓存避免无关重组时重复计算
@@ -1310,7 +1294,7 @@ fun ThemeColorButton(
                         Modifier
                     }
                 )
-                .clickable(role = Role.Button, onClick = onClick),
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
             Box(
