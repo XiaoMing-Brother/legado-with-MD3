@@ -874,6 +874,7 @@ val appModule = module {
         BookshelfManageScreenViewModel(
             application = get(),
             bookRepository = get(),
+            cacheRepository = get(),
             bookshelfRepository = get(),
             bookSourceRepository = get(),
             bookGroupRepository = get(),

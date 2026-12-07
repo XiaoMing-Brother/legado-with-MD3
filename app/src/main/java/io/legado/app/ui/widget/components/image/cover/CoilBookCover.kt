@@ -44,7 +44,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -373,27 +372,30 @@ fun CoilBookCover(
         Modifier
     }
 
-    val coilDensity = LocalDensity.current
+    val morphOriginModifier = if (sharedCoverKey == null) {
+        Modifier
+    } else {
+        val coilDensity = LocalDensity.current
+        Modifier.onGloballyPositioned { coordinates ->
+            BookCoverMorphAnchors.report(
+                key = sharedCoverKey,
+                bounds = coordinates.boundsInRoot(),
+                cornerRadiusPx = with(coilDensity) { radius.toPx() },
+                bookName = name,
+                author = author,
+                coverPath = finalPath ?: path,
+                sourceOrigin = sourceOrigin,
+                bookUrl = bookUrl,
+                badgeText = badgeText,
+                showBadgeDot = showBadgeDot,
+                leftBottomText = leftBottomText,
+            )
+        }
+    }
     Box(
         modifier = modifier
             .aspectRatio(5f / 7f)
-            .onGloballyPositioned { coordinates ->
-                if (sharedCoverKey != null) {
-                    BookCoverMorphAnchors.report(
-                        key = sharedCoverKey,
-                        bounds = coordinates.boundsInRoot(),
-                        cornerRadiusPx = with(coilDensity) { radius.toPx() },
-                        bookName = name,
-                        author = author,
-                        coverPath = finalPath ?: path,
-                        sourceOrigin = sourceOrigin,
-                        bookUrl = bookUrl,
-                        badgeText = badgeText,
-                        showBadgeDot = showBadgeDot,
-                        leftBottomText = leftBottomText,
-                    )
-                }
-            }
+            .then(morphOriginModifier)
             .then(
                 with(sharedTransitionScope) {
                     val coverScope = animatedVisibilityScope
